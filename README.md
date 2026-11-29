@@ -15,6 +15,7 @@ src-tauri/                 the app (Rust)
   src/i18n.rs              picks the language from the device
   src/urls.rs              which links stay in the app, link cleaning
   src/media.rs             decoding downloads / clipboard images
+  src/naming.rs            download file names (creator - post text)
   src/color.rs             theme-colour parsing for the system bars
   ui/settings.css          settings screen styles
   i18n/strings.json        translations (en, ar, bn, de, es, fr, pt, zh-TW)
@@ -66,6 +67,7 @@ cargo run -p sabi
 - App id is `io.github.kemonoelite.sabi` (change `identifier` in `tauri.conf.json`), so it installs next to the original.
 - Links are matched by host. The old regex also treated any URL that merely contained `facebook.com/` as internal.
 - Link cleaning keeps `#fragments`, and also unwraps `lm.facebook.com` links.
+- Downloads are named `Creator - Post text.mp4` when the page shows them, falling back to the date (`Sabi 2026-11-29 16.30.05.jpg`), instead of a number. Name clashes get ` (1)` added.
 - Page scripts are built in and only change with an app update; Nobook downloaded them from its repo at every start.
 - Not ported: the loading splash and the "Connect to a network" dialog. Without a connection the WebView shows its own error page.
 - To open Facebook links in Sabi, enable it under *App info → Open by default*. As before, Android can't auto-verify facebook.com links for a third-party app.

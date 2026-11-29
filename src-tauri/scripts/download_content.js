@@ -126,8 +126,69 @@
     return false;
   };
 
+  // ---- Who posted it and what it says, for the file name ----
+  // Best effort: Facebook's markup changes, so this tries several places and
+  // returns "" for anything it can't find. Sabi then uses the page title,
+  // then the date.
+  const textOf = (el) => ((el && (el.innerText || el.textContent)) || "").replace(/\s+/g, " ").trim();
+
+  const looksLikeName = (s) =>
+    s.length >= 2 && s.length <= 60 && !/^[\d\s·•:.,]+[smhdwy]?$/i.test(s) && !/https?:|[·•]/.test(s);
+
+  // The smallest block around the media that belongs to one post or viewer.
+  const postScope = (media) =>
+    (media &&
+      media.closest(
+        '[role="article"], [data-tracking-duration-id], div[data-pagelet="Story"], div[role="dialog"], div[role="presentation"]'
+      )) ||
+    currentContentContainer ||
+    document.body;
+
+  const findAuthor = (scope) => {
+    const selectors = [
+      '[data-ad-rendering-role="profile_name"]',
+      'h2 a', 'h3 a', 'h4 a',
+      'h2 strong', 'h3 strong', 'h4 strong',
+      'a[role="link"] strong',
+      // Stories and reels: the name next to the avatar at the top.
+      'a[role="link"][href*="facebook.com/"] span[dir="auto"]',
+    ];
+    for (const sel of selectors) {
+      for (const el of scope.querySelectorAll(sel)) {
+        const t = textOf(el);
+        if (looksLikeName(t)) return t;
+      }
+    }
+    // Story viewers often label the header "Story by Name" or similar.
+    const labelled = scope.querySelector('[aria-label*=" by "]');
+    const m = labelled && labelled.getAttribute("aria-label").match(/ by (.{2,60})$/);
+    return m ? m[1].trim() : "";
+  };
+
+  const findTitle = (scope, author) => {
+    const message = scope.querySelector('[data-ad-preview="message"], [data-ad-comet-preview="message"]');
+    if (textOf(message)) return textOf(message);
+    // Otherwise the longest block of text in the post that isn't the name.
+    let best = "";
+    for (const el of scope.querySelectorAll('div[dir="auto"], span[dir="auto"], .native-text')) {
+      const t = textOf(el);
+      if (t.length > best.length && t.length >= 8 && t !== author && !t.startsWith(author + " ")) best = t;
+    }
+    return best;
+  };
+
+  const describeMedia = (media) => {
+    try {
+      const scope = postScope(media);
+      const author = findAuthor(scope);
+      return { author, title: findTitle(scope, author) };
+    } catch (_) {
+      return { author: "", title: "" };
+    }
+  };
+
   // Download media from URL
-  const downloadMedia = (url) => {
+  const downloadMedia = (url, about) => {
     fetch(url)
       .then(response => response.blob())
       .then(blob => {
@@ -137,7 +198,8 @@
             if (reader.result) {
               window.DownloadBridge.downloadBase64File(
                 reader.result,
-                blob.type || "image/jpeg"
+                blob.type || "image/jpeg",
+                about
               );
             }
           };
@@ -153,9 +215,11 @@
   const extractAndDownloadMedia = () => {
     // Find current media element
     const mediaElement = getCurrentMediaElement();
+    // Read the name and text now, before the viewer moves on.
+    const about = describeMedia(mediaElement);
 
     if (mediaElement && mediaElement.src && mediaElement.src !== lastDownloadedUrl) {
-      downloadMedia(mediaElement.src);
+      downloadMedia(mediaElement.src, about);
       lastDownloadedUrl = mediaElement.src;
       return;
     }
@@ -166,7 +230,7 @@
     // Find videos first
     const videoElement = container.querySelector("video:not([hidden])");
     if (videoElement && videoElement.src && videoElement.src !== lastDownloadedUrl) {
-      downloadMedia(videoElement.src);
+      downloadMedia(videoElement.src, about);
       lastDownloadedUrl = videoElement.src;
       return;
     }
@@ -189,7 +253,7 @@
       });
 
     if (images.length > 0) {
-      downloadMedia(images[0].src);
+      downloadMedia(images[0].src, about);
       lastDownloadedUrl = images[0].src;
       return;
     }
@@ -209,7 +273,7 @@
         const imageUrl = bgImage.replace(/^url\(['"](.+)['"]\)$/, "$1");
 
         if (imageUrl !== lastDownloadedUrl) {
-          downloadMedia(imageUrl);
+          downloadMedia(imageUrl, about);
           lastDownloadedUrl = imageUrl;
           return;
         }

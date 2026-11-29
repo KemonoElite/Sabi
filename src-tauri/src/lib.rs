@@ -8,6 +8,7 @@
 mod color;
 mod i18n;
 mod media;
+mod naming;
 mod scripts;
 mod settings;
 mod ui;
@@ -269,14 +270,25 @@ async fn theme_color(color: String, app: AppHandle, state: State<'_, AppState>) 
     Ok(())
 }
 
-/// Saves media to Downloads and tells the user how it went.
+/// Saves media to Downloads, named after the creator and post when the page
+/// could tell, and tells the user how it went.
 #[tauri::command]
-async fn save_media(data: String, mime: String, app: AppHandle, state: State<'_, AppState>) -> Result<(), ()> {
+async fn save_media(
+    data: String,
+    mime: String,
+    info: Option<naming::MediaInfo>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), ()> {
     let result: Result<(), MediaError> = async {
         let file = media::prepare_download(&data, &mime)?;
         drop(data);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let name = format!("{}.{}", naming::file_stem(&info.unwrap_or_default(), now), file.extension);
         let dir = state.cache_dir.join("downloads");
-        let (path, name) = media::write_temp(&dir, "", &file)?;
+        let (path, _) = media::write_temp(&dir, "", &file)?;
         let saved = app.sabi().save_to_downloads(&path, &file.mime, &name).await;
         let _ = std::fs::remove_file(&path);
         saved.map_err(MediaError::Io)

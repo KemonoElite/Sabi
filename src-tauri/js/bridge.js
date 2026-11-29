@@ -76,8 +76,16 @@
       },
     },
     DownloadBridge: {
-      downloadBase64File: (data, mime) =>
-        quiet(invoke("save_media", { data: String(data), mime: String(mime || "") })),
+      // `about` ({ author, title }) is optional; Rust builds the file name.
+      downloadBase64File: (data, mime, about) => {
+        const info = {
+          author: String((about && about.author) || ""),
+          title: String((about && about.title) || ""),
+          pageTitle: document.title || "",
+          tzOffsetMin: new Date().getTimezoneOffset(),
+        };
+        quiet(invoke("save_media", { data: String(data), mime: String(mime || ""), info }));
+      },
     },
     ClipboardBridge: {
       copyImageToClipboard: (data) => quiet(invoke("copy_image", { data: String(data) })),

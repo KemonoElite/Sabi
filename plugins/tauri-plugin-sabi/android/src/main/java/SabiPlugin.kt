@@ -182,13 +182,27 @@ class SabiPlugin(private val activity: Activity) : Plugin(activity) {
                     @Suppress("DEPRECATION")
                     val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
                     dir.mkdirs()
-                    src.copyTo(File(dir, args.name), overwrite = true)
+                    src.copyTo(uniqueFile(dir, args.name))
                 }
                 invoke.resolve()
             } catch (e: Exception) {
                 invoke.reject(e.message ?: "save failed")
             }
         }.start()
+    }
+
+    /** `dir/name`, or `name (1).ext` etc. if taken. MediaStore does this itself. */
+    private fun uniqueFile(dir: File, name: String): File {
+        var file = File(dir, name)
+        val dot = name.lastIndexOf('.')
+        val stem = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        var n = 1
+        while (file.exists()) {
+            file = File(dir, "$stem ($n)$ext")
+            n++
+        }
+        return file
     }
 
     @Command

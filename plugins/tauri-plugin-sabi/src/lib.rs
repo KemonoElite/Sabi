@@ -138,7 +138,7 @@ impl<R: Runtime> Sabi<R> {
             let _ = SaveArgs { path: path_str, mime, name };
             let dir = self.app.path().download_dir().map_err(|e| e.to_string())?;
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            std::fs::copy(path, dir.join(name)).map(|_| ()).map_err(|e| e.to_string())
+            std::fs::copy(path, unique_path(&dir, name)).map(|_| ()).map_err(|e| e.to_string())
         }
     }
 
@@ -155,6 +155,23 @@ impl<R: Runtime> Sabi<R> {
             Err("not supported on desktop".into())
         }
     }
+}
+
+/// `dir/name`, or `dir/name (2).ext` etc. if that's taken (like Android does).
+#[cfg(not(target_os = "android"))]
+fn unique_path(dir: &Path, name: &str) -> std::path::PathBuf {
+    let candidate = dir.join(name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) => (s, format!(".{e}")),
+        None => (name, String::new()),
+    };
+    (1..)
+        .map(|n| dir.join(format!("{stem} ({n}){ext}")))
+        .find(|p| !p.exists())
+        .expect("some free name")
 }
 
 pub trait SabiExt<R: Runtime> {
