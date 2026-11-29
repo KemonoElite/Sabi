@@ -1,0 +1,21 @@
+{
+  "$schema": "../gen/schemas/remote-schema.json",
+  "identifier": "facebook",
+  "description": "What Facebook pages loaded in Sabi may call. Only Sabi's own commands and the back-button listener; nothing else.",
+  "windows": ["main"],
+  "remote": {
+    "urls": ["https://facebook.com/*", "https://*.facebook.com/*", "https://messenger.com/*", "https://*.messenger.com/*"]
+  },
+  "permissions": [
+    "core:app:allow-register-listener",
+    "core:app:allow-remove-listener",
+    "allow-get-settings",
+    "allow-set-setting",
+    "allow-apply-settings",
+    "allow-settings-overlay",
+    "allow-theme-color",
+    "allow-save-media",
+    "allow-copy-image",
+    "allow-exit-app"
+  ]
+}
