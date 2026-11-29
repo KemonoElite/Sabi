@@ -51,18 +51,33 @@ jobs:
       - name: Install Tauri CLI
         run: npm install -g @tauri-apps/cli@^2
 
+      # Installs a fixed NDK so builds don't change when the runner image
+      # does, and exports NDK_HOME for the steps below. (`${{ env.X }}` only
+      # sees variables set in this file, not the runner's own, so it can't be
+      # used for this.)
+      - name: Set up Android NDK
+        env:
+          NDK_VERSION: 27.2.12479018
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if yes | "$SDKMANAGER" --install "ndk;$NDK_VERSION" > /dev/null; then
+            NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          else
+            echo "::warning::Could not install NDK $NDK_VERSION, using the runner's newest NDK"
+            NDK="$ANDROID_NDK_LATEST_HOME"
+          fi
+          test -f "$NDK/source.properties" || { echo "::error::No NDK at $NDK"; exit 1; }
+          echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "Using NDK at $NDK"
+
       # gen/android is generated, not committed: everything Sabi-specific
       # lives in src-tauri/ and plugins/tauri-plugin-sabi/.
       - name: Generate the Android project
-        env:
-          NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
         run: |
           tauri android init --ci
           tauri icon src-tauri/icons/source.png
 
       - name: Build APK
-        env:
-          NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
         run: tauri android build --apk --target aarch64 --ci
 
       - name: Sign APK
