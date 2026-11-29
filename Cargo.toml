@@ -6,7 +6,7 @@ members = ["src-tauri", "plugins/tauri-plugin-sabi"]
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-only"
-repository = "https://github.com/KemonoElite/sabi"
+repository = "https://github.com/KemonoElite/Sabi"
 
 [workspace.dependencies]
 tauri = { version = "2.13", default-features = false, features = ["wry", "common-controls-v6", "compression"] }

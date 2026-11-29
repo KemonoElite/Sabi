@@ -31,6 +31,7 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 
 @InvokeArg
 class UserAgentArgs {
@@ -121,11 +122,12 @@ class SabiPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
-    fun screenInfo(invoke: Invoke) {
+    fun deviceInfo(invoke: Invoke) {
         val config = activity.resources.configuration
         invoke.resolve(JSObject().apply {
             put("landscape", config.orientation == Configuration.ORIENTATION_LANDSCAPE)
             put("smallestWidthDp", config.smallestScreenWidthDp)
+            put("locale", Locale.getDefault().toLanguageTag())
         })
     }
 

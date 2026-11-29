@@ -14,7 +14,7 @@
   let isProcessing = false;
   let currentContentContainer = null;
   let lastCopiedUrl = null;
-  const COPY_BTN_ID = "nobook-clipboard-copier";
+  const COPY_BTN_ID = "sabi-clipboard-copier";
 
   // Selectors for finding media content
   const SELECTORS = {

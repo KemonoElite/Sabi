@@ -242,7 +242,7 @@ observer.observe(document.body, { childList: true, subtree: true });
 })();
 
 
-/* The below scripts are specific to com.ycngmn.Nobook application. */
+/* The scripts below are specific to the Sabi app. */
 
 (() => {
   const onReady = (fn) => {

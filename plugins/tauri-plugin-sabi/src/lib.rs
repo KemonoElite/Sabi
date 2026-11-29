@@ -15,15 +15,18 @@ use tauri::{
 #[cfg(target_os = "android")]
 const PLUGIN_IDENTIFIER: &str = "io.github.kemonoelite.sabi.bridge";
 
-/// Screen shape, used to pick the desktop layout automatically.
-#[derive(Debug, Clone, Copy, Deserialize)]
+/// Screen shape (to pick the desktop layout automatically) and language.
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ScreenInfo {
+pub struct DeviceInfo {
     pub landscape: bool,
     pub smallest_width_dp: u32,
+    /// BCP 47 tag such as `de-DE`; empty if unknown.
+    #[serde(default)]
+    pub locale: String,
 }
 
-impl ScreenInfo {
+impl DeviceInfo {
     /// Landscape or a tablet-sized screen (same rule as the original app).
     pub fn wants_desktop_layout(&self) -> bool {
         self.landscape || self.smallest_width_dp >= 600
@@ -79,16 +82,21 @@ impl<R: Runtime> Sabi<R> {
         self.handle.run_mobile_plugin_async(method, args).await.map_err(|e| e.to_string())
     }
 
-    /// The current screen shape, if known.
-    pub async fn screen_info(&self) -> Option<ScreenInfo> {
+    /// The current screen shape and language, if known.
+    pub async fn device_info(&self) -> Option<DeviceInfo> {
         #[cfg(target_os = "android")]
         {
-            self.call("screenInfo", ()).await.map_err(|e| log::warn!("screenInfo: {e}")).ok()
+            self.call("deviceInfo", ()).await.map_err(|e| log::warn!("deviceInfo: {e}")).ok()
         }
         #[cfg(not(target_os = "android"))]
         {
-            // A desktop window is wide.
-            Some(ScreenInfo { landscape: true, smallest_width_dp: 800 })
+            // A desktop window is wide; the language comes from the environment.
+            let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
+                .iter()
+                .filter_map(|v| std::env::var(v).ok())
+                .find(|v| !v.is_empty() && v != "C" && v != "POSIX")
+                .unwrap_or_default();
+            Some(DeviceInfo { landscape: true, smallest_width_dp: 800, locale })
         }
     }
 

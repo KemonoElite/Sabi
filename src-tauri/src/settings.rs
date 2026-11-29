@@ -49,31 +49,48 @@ impl Default for Settings {
     }
 }
 
-impl Settings {
-    /// Sets one toggle by its JSON name. Returns false for an unknown or
-    /// read-only key.
-    pub fn set(&mut self, key: &str, value: bool) -> bool {
-        let field = match key {
-            "remove_ads" => &mut self.remove_ads,
-            "download_content" => &mut self.download_content,
-            "copy_to_clipboard" => &mut self.copy_to_clipboard,
-            "desktop_layout" => &mut self.desktop_layout,
-            "immersive_mode" => &mut self.immersive_mode,
-            "sticky_navbar" => &mut self.sticky_navbar,
-            "pinch_to_zoom" => &mut self.pinch_to_zoom,
-            "amoled_black" => &mut self.amoled_black,
-            "hide_suggested" => &mut self.hide_suggested,
-            "hide_reels" => &mut self.hide_reels,
-            "hide_stories" => &mut self.hide_stories,
-            "hide_people_you_may_know" => &mut self.hide_people_you_may_know,
-            "hide_groups" => &mut self.hide_groups,
-            _ => return false,
-        };
-        *field = value;
-        true
-    }
+/// The toggles the settings screen can change, by JSON name.
+/// (`revert_desktop` is internal and deliberately not listed.)
+macro_rules! toggles {
+    ($($field:ident),* $(,)?) => {
+        impl Settings {
+            /// Reads one toggle. `None` for an unknown or internal key.
+            pub fn get(&self, key: &str) -> Option<bool> {
+                match key {
+                    $(stringify!($field) => Some(self.$field),)*
+                    _ => None,
+                }
+            }
 
-    /// Applies the automatic desktop layout rule from `NobookWV.kt`: on a
+            /// Sets one toggle. Returns false for an unknown or internal key.
+            pub fn set(&mut self, key: &str, value: bool) -> bool {
+                match key {
+                    $(stringify!($field) => { self.$field = value; true })*
+                    _ => false,
+                }
+            }
+        }
+    };
+}
+
+toggles!(
+    remove_ads,
+    download_content,
+    copy_to_clipboard,
+    desktop_layout,
+    immersive_mode,
+    sticky_navbar,
+    pinch_to_zoom,
+    amoled_black,
+    hide_suggested,
+    hide_reels,
+    hide_stories,
+    hide_people_you_may_know,
+    hide_groups,
+);
+
+impl Settings {
+    /// Applies the automatic desktop layout rule (from Nobook): on a
     /// tablet or in landscape, turn desktop layout on (and remember that it was
     /// automatic); back on a phone, undo it.
     pub fn apply_auto_desktop(&mut self, auto_desktop: bool) {
