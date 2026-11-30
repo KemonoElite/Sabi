@@ -23,11 +23,10 @@ const MAX_TITLE: usize = 100;
 /// Android allows 255 bytes per file name; leave room for " (12).webm".
 const MAX_STEM_BYTES: usize = 200;
 
-/// "See more"/"less" links that end a caption. Compared in lower case.
-const TOGGLES: &[&str] = &[
-    "see less", "see more", "...more", "…more", "... more", "… more", "less",
-    "ver menos", "ver más", "weniger anzeigen", "mehr anzeigen", "voir moins", "voir plus",
-];
+/// The link that expands a collapsed caption ("T... more"). Lower case.
+const MORE: &[&str] = &["see more", "more", "ver más", "mehr anzeigen", "voir plus", "ver mais"];
+/// The link that collapses it again ("… #anime less"). Lower case.
+const LESS: &[&str] = &["see less", "less", "ver menos", "weniger anzeigen", "voir moins"];
 
 /// Page titles that say nothing about the post.
 const GENERIC: &[&str] = &[
@@ -46,21 +45,106 @@ fn tidy(s: &str) -> String {
     no_marks.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// A caption without hashtags or the "See more"/"less" link at the end.
-fn tidy_caption(s: &str) -> String {
-    let words: Vec<&str> = s.split_whitespace().filter(|w| !(w.starts_with('#') && w.len() > 1)).collect();
-    let mut t = tidy(&words.join(" "));
-    loop {
-        let lower = t.to_lowercase();
-        let Some(toggle) = TOGGLES.iter().find(|tg| {
-            lower.ends_with(*tg) && (lower.len() == tg.len() || lower[..lower.len() - tg.len()].ends_with(' '))
-        }) else {
-            break;
-        };
-        t.truncate(t.len() - toggle.len());
-        t = t.trim_end().trim_end_matches(['…', '.']).trim_end().to_owned();
+/// A post's caption, split into the parts Sabi uses.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Caption {
+    /// First line with real text, hashtags removed. Goes in the file name.
+    pub title: String,
+    /// The whole caption (line breaks kept, filler lines like "." dropped).
+    pub text: String,
+    /// Hashtags, without the `#`, in order, no duplicates.
+    pub tags: Vec<String>,
+}
+
+fn strip_suffix_ci<'a>(line: &'a str, word: &str) -> Option<&'a str> {
+    let cut = line.len().checked_sub(word.len())?;
+    (line.is_char_boundary(cut) && line[cut..].eq_ignore_ascii_case(word)).then(|| &line[..cut])
+}
+
+/// Removes Facebook's "more"/"less" link from the end of the last line.
+/// A collapsed caption ends "…word… more", where the last word may be cut
+/// off ("T... more"); that partial word is dropped too.
+fn strip_toggle(line: &str) -> String {
+    for w in LESS {
+        if let Some(rest) = strip_suffix_ci(line, w) {
+            if rest.is_empty() || rest.ends_with(' ') {
+                return rest.trim_end().to_owned();
+            }
+        }
     }
-    t
+    for w in MORE {
+        let Some(rest) = strip_suffix_ci(line, w) else { continue };
+        let rest = rest.trim_end();
+        let before = rest.strip_suffix('…').or_else(|| rest.strip_suffix("..."));
+        match before {
+            // "… more": the text was cut here.
+            Some(before) => {
+                let partial_word = !before.is_empty() && !before.ends_with(' ');
+                let before = before.trim_end();
+                return if partial_word {
+                    before.rsplit_once(' ').map_or("", |(keep, _)| keep).trim_end().to_owned()
+                } else {
+                    before.to_owned()
+                };
+            }
+            // "See more" without dots is still the link; plain "more" is a word.
+            None if w.contains(' ') && (rest.is_empty() || line[..line.len() - w.len()].ends_with(' ')) => {
+                return rest.to_owned();
+            }
+            None => {}
+        }
+    }
+    line.to_owned()
+}
+
+fn is_hashtag(word: &str) -> bool {
+    word.starts_with('#') && word.chars().nth(1).is_some_and(|c| c.is_alphanumeric() || c == '_')
+}
+
+fn has_text(s: &str) -> bool {
+    s.chars().any(|c| c.is_alphanumeric())
+}
+
+/// Splits a raw caption (as the page shows it, line breaks included).
+pub fn parse_caption(raw: &str) -> Caption {
+    let mut lines: Vec<String> = raw
+        .lines()
+        .map(|l| {
+            let visible: String = l.chars().map(|c| if is_invisible(c) || c.is_control() { ' ' } else { c }).collect();
+            visible.split_whitespace().collect::<Vec<_>>().join(" ")
+        })
+        .filter(|l| !l.is_empty())
+        .collect();
+    if let Some(last) = lines.pop() {
+        let last = strip_toggle(&last);
+        if !last.is_empty() {
+            lines.push(last);
+        }
+    }
+    // Lines of just dots or dashes are spacing, not text.
+    lines.retain(|l| has_text(l));
+
+    let mut tags: Vec<String> = Vec::new();
+    for word in lines.iter().flat_map(|l| l.split(' ')).filter(|w| is_hashtag(w)) {
+        let tag = word[1..].trim_end_matches(|c: char| !(c.is_alphanumeric() || c == '_'));
+        if !tag.is_empty() && !tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
+            tags.push(tag.to_owned());
+        }
+    }
+    let title = lines
+        .iter()
+        .map(|l| l.split(' ').filter(|w| !is_hashtag(w)).collect::<Vec<_>>().join(" "))
+        .find(|l| has_text(l))
+        .unwrap_or_default()
+        .trim_end_matches([' ', '-', '|', '·', ':', ','])
+        .to_owned();
+    Caption { title, text: lines.join("\n"), tags }
+}
+
+/// A name without the "…" Facebook adds when it shortens one.
+fn tidy_name(s: &str) -> String {
+    let t = tidy(s);
+    t.trim_end_matches(['…', '.', ' ']).to_owned()
 }
 
 /// Removes characters that aren't allowed or are awkward in file names and
@@ -76,7 +160,7 @@ fn clean(s: &str) -> String {
         })
         .collect();
     let squeezed = mapped.split_whitespace().collect::<Vec<_>>().join(" ");
-    squeezed.trim_matches(|c: char| c == '.' || c == ' ' || c == '-').to_owned()
+    squeezed.trim_matches(|c: char| matches!(c, '.' | ' ' | '-' | '…')).to_owned()
 }
 
 /// Cuts to `max` characters, at a word boundary when one is near.
@@ -144,17 +228,22 @@ pub fn timestamp(utc_secs: i64, tz_offset_min: i32) -> String {
 pub struct Named {
     /// File name without extension.
     pub stem: String,
-    /// Creator, for the file's artist/author metadata.
+    /// Creator, for the artist/author metadata.
     pub author: Option<String>,
-    /// Full post text (not shortened), for the file's title metadata.
+    /// Caption's first line, not shortened, for the title metadata.
     pub title: Option<String>,
+    /// Whole caption, for the description metadata.
+    pub description: Option<String>,
+    /// Hashtags without `#`, for the keywords/comment metadata.
+    pub tags: Vec<String>,
 }
 
-/// Names a download `Creator - Post text`, or `Creator - date` when there's
-/// no text. The creator always comes first when known.
+/// Names a download `Creator - Caption`, or `Creator - date` when there's no
+/// caption. The creator always comes first when known.
 pub fn describe(info: &MediaInfo, utc_secs: i64) -> Named {
-    let author = useful(tidy(&info.author));
-    let title = useful(tidy_caption(&info.title))
+    let author = useful(tidy_name(&info.author));
+    let caption = parse_caption(&info.title);
+    let title = useful(caption.title.clone())
         .or_else(|| useful(clean_page_title(&info.page_title)))
         .filter(|t| Some(t) != author.as_ref());
 
@@ -172,7 +261,13 @@ pub fn describe(info: &MediaInfo, utc_secs: i64) -> Named {
     while !stem.is_char_boundary(end) {
         end -= 1;
     }
-    Named { stem: stem[..end].trim_end().to_owned(), author, title }
+    Named {
+        stem: stem[..end].trim_end().to_owned(),
+        author,
+        title,
+        description: (!caption.text.is_empty()).then_some(caption.text),
+        tags: caption.tags,
+    }
 }
 
 #[cfg(test)]
@@ -204,9 +299,16 @@ mod tests {
     }
 
     #[test]
-    fn unsafe_characters_and_newlines_are_removed() {
-        let stem = file_stem(&info("A/B\u{200e}", "Line one\nLine: two? \"yes\" <3 | ok...", ""), NOW);
-        assert_eq!(stem, "A B - Line one Line two yes 3 ok");
+    fn unsafe_characters_are_removed() {
+        let stem = file_stem(&info("A/B\u{200e}", "Line: two? \"yes\" <3 | ok...", ""), NOW);
+        assert_eq!(stem, "A B - Line two yes 3 ok");
+    }
+
+    #[test]
+    fn file_name_uses_the_first_line() {
+        let named = describe(&info("Jane", "\n.\nFirst line here\nSecond line", ""), NOW);
+        assert_eq!(named.stem, "Jane - First line here");
+        assert_eq!(named.description.as_deref(), Some("First line here\nSecond line"));
     }
 
     #[test]
@@ -226,12 +328,36 @@ mod tests {
     }
 
     #[test]
-    fn caption_toggles_and_hashtags() {
-        assert_eq!(tidy_caption("Great day… See more"), "Great day");
-        assert_eq!(tidy_caption("Great day ...more"), "Great day");
-        assert_eq!(tidy_caption("Nevertheless"), "Nevertheless");
-        assert_eq!(tidy_caption("#only #tags"), "");
-        assert_eq!(tidy_caption("C# is fun #code"), "C# is fun");
+    fn collapsed_caption_drops_more_and_the_cut_word() {
+        let named = describe(&info("Sugarcoatedk...", "Rip atrium room for katsu 2027 T... more", "Facebook"), NOW);
+        assert_eq!(named.stem, "Sugarcoatedk - Rip atrium room for katsu 2027");
+        assert_eq!(named.author.as_deref(), Some("Sugarcoatedk"));
+        assert_eq!(parse_caption("Great day out… See more").title, "Great day");
+        assert_eq!(parse_caption("Great day out … more").title, "Great day out");
+        assert_eq!(parse_caption("Great day out ...more").title, "Great day out");
+    }
+
+    #[test]
+    fn expanded_caption_with_tags() {
+        let raw = "Rip atrium room for katsu 2027 T^T\n.\n.\n.\n#cosplay #bunnygirl\n#nikkegoddessofvictory less";
+        let named = describe(&info("Sugarcoatedkatsu", raw, "Facebook"), NOW);
+        assert_eq!(named.stem, "Sugarcoatedkatsu - Rip atrium room for katsu 2027 T^T");
+        assert_eq!(named.title.as_deref(), Some("Rip atrium room for katsu 2027 T^T"));
+        assert_eq!(
+            named.description.as_deref(),
+            Some("Rip atrium room for katsu 2027 T^T\n#cosplay #bunnygirl\n#nikkegoddessofvictory")
+        );
+        assert_eq!(named.tags, ["cosplay", "bunnygirl", "nikkegoddessofvictory"]);
+    }
+
+    #[test]
+    fn caption_edge_cases() {
+        assert_eq!(parse_caption("Nevertheless").title, "Nevertheless");
+        assert_eq!(parse_caption("I want more").title, "I want more");
+        let only_tags = parse_caption("#only #tags #Only less");
+        assert_eq!((only_tags.title.as_str(), only_tags.tags), ("", vec!["only".to_string(), "tags".to_string()]));
+        assert_eq!(parse_caption("C# is fun #code!").tags, ["code"]);
+        assert_eq!(parse_caption("C# is fun #code!").title, "C# is fun");
     }
 
     #[test]

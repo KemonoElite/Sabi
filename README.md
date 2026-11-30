@@ -67,7 +67,7 @@ cargo run -p sabi
 - App id is `io.github.kemonoelite.sabi` (change `identifier` in `tauri.conf.json`), so it installs next to the original.
 - Links are matched by host. The old regex also treated any URL that merely contained `facebook.com/` as internal.
 - Link cleaning keeps `#fragments`, and also unwraps `lm.facebook.com` links.
-- Downloads are named `Creator - Post text.mp4` (hashtags and "See more" removed), or `Creator - 2026-11-29 16.30.05.mp4` when there's no text, instead of a number. The creator and full post text are also written into the file (MP4 title/artist tags, PNG Title/Author). Name clashes get ` (1)` added.
+- Downloads are named `Creator - Caption.mp4`, using the caption's first line, or `Creator - 2026-11-29 16.30.05.mp4` when there's none, instead of a number. Collapsed captions ("… more") are expanded to read them, then collapsed again. The full caption and the hashtags are written into the file (MP4: title, artist, description, keywords, comment; PNG: Title, Author, Description, Comment). Name clashes get ` (1)` added.
 - Page scripts are built in and only change with an app update; Nobook downloaded them from its repo at every start.
 - Not ported: the loading splash and the "Connect to a network" dialog. Without a connection the WebView shows its own error page.
 - To open Facebook links in Sabi, enable it under *App info → Open by default*. As before, Android can't auto-verify facebook.com links for a third-party app.

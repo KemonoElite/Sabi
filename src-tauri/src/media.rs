@@ -45,11 +45,26 @@ pub fn decode_data_url(data_url: &str) -> Result<Vec<u8>, MediaError> {
         .map_err(|_| MediaError::InvalidData)
 }
 
-/// Title and creator written into the file.
+/// What gets written into the file besides the media itself.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Tags<'a> {
     pub title: Option<&'a str>,
     pub author: Option<&'a str>,
+    /// The whole caption.
+    pub description: Option<&'a str>,
+    /// Hashtags without `#`.
+    pub keywords: &'a [String],
+}
+
+impl Tags<'_> {
+    fn is_empty(&self) -> bool {
+        self.title.is_none() && self.author.is_none() && self.description.is_none() && self.keywords.is_empty()
+    }
+
+    /// "#cosplay #bunnygirl", for fields most apps show (comment).
+    fn hashtags(&self) -> Option<String> {
+        (!self.keywords.is_empty()).then(|| self.keywords.iter().map(|k| format!("#{k}")).collect::<Vec<_>>().join(" "))
+    }
 }
 
 fn to_png(bytes: &[u8], tags: Tags) -> Option<Vec<u8>> {
@@ -59,7 +74,13 @@ fn to_png(bytes: &[u8], tags: Tags) -> Option<Vec<u8>> {
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
     // Standard PNG keywords; iTXt so any language works.
-    for (key, value) in [("Title", tags.title), ("Author", tags.author)] {
+    let hashtags = tags.hashtags();
+    for (key, value) in [
+        ("Title", tags.title),
+        ("Author", tags.author),
+        ("Description", tags.description),
+        ("Comment", hashtags.as_deref()),
+    ] {
         if let Some(v) = value {
             enc.add_itxt_chunk(key.into(), v.into()).ok()?;
         }
@@ -103,11 +124,11 @@ fn is_fragmented(path: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 
-/// Writes title and artist into an MP4/MOV file. Best effort: fragmented or
+/// Writes title, artist, description and hashtags into an MP4/MOV file. Best effort: fragmented or
 /// unusual files are left untagged. A copy is tagged and swapped in only on
 /// success, so a failure can't damage the download.
 pub fn tag_video(path: &Path, tags: Tags) {
-    if tags.title.is_none() && tags.author.is_none() {
+    if tags.is_empty() {
         return;
     }
     match is_fragmented(path) {
@@ -131,6 +152,13 @@ pub fn tag_video(path: &Path, tags: Tags) {
             }
             if let Some(a) = tags.author {
                 tag.set_artist(a);
+            }
+            if let Some(d) = tags.description {
+                tag.set_description(d);
+            }
+            if let Some(h) = tags.hashtags() {
+                tag.set_keywords(tags.keywords.iter().cloned());
+                tag.set_comment(h);
             }
             tag.write_to_path(&copy)
         })
@@ -261,7 +289,8 @@ mod tests {
 
     #[test]
     fn png_carries_title_and_author() {
-        let tags = Tags { title: Some("Sunset – 夕日"), author: Some("Jane Doe") };
+        let keywords = vec!["sunset".to_string(), "夕日".to_string()];
+        let tags = Tags { title: Some("Sunset – 夕日"), author: Some("Jane Doe"), description: Some("Sunset – 夕日\n#sunset #夕日"), keywords: &keywords };
         let p = prepare_download(&data_url("image/png", &tiny_png()), "image/png", tags).unwrap();
         let reader = png::Decoder::new(Cursor::new(p.bytes)).read_info().unwrap();
         let text: Vec<(String, String)> = reader
@@ -272,6 +301,8 @@ mod tests {
             .collect();
         assert!(text.contains(&("Title".into(), "Sunset – 夕日".into())));
         assert!(text.contains(&("Author".into(), "Jane Doe".into())));
+        assert!(text.contains(&("Comment".into(), "#sunset #夕日".into())));
+        assert!(text.contains(&("Description".into(), "Sunset – 夕日\n#sunset #夕日".into())));
     }
 
     /// Tags a copy of a fixture; returns the tag read back and whether the
@@ -280,7 +311,14 @@ mod tests {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name);
         let dst = std::env::temp_dir().join(format!("sabi-{}-{name}", std::process::id()));
         std::fs::copy(&src, &dst).unwrap();
-        tag_video(&dst, Tags { title: Some("They Thought He Was TRASH!"), author: Some("Manhwa Xplorer") });
+        let keywords = vec!["manhwa".to_string(), "anime".to_string()];
+        let tags = Tags {
+            title: Some("They Thought He Was TRASH!"),
+            author: Some("Manhwa Xplorer"),
+            description: Some("They Thought He Was TRASH!\n#manhwa #anime"),
+            keywords: &keywords,
+        };
+        tag_video(&dst, tags);
         let tag = mp4ameta::Tag::read_from_path(&dst).unwrap();
         let changed = std::fs::read(&src).unwrap() != std::fs::read(&dst).unwrap();
         assert!(!dst.with_extension("tagging").exists(), "temporary copy left behind");
@@ -294,6 +332,9 @@ mod tests {
         assert!(changed);
         assert_eq!(tag.title(), Some("They Thought He Was TRASH!"));
         assert_eq!(tag.artist(), Some("Manhwa Xplorer"));
+        assert_eq!(tag.description(), Some("They Thought He Was TRASH!\n#manhwa #anime"));
+        assert_eq!(tag.comment(), Some("#manhwa #anime"));
+        assert_eq!(tag.keywords().collect::<Vec<_>>(), ["manhwa", "anime"]);
     }
 
     #[test]

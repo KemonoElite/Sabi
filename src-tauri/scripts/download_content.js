@@ -159,7 +159,7 @@
       if (!isFbImage(url)) return;
       const r = el.getBoundingClientRect();
       const square = Math.abs(r.width - r.height) <= r.width * 0.2;
-      if (onScreen(r) && square && r.width >= 20 && r.width <= 96) found.push(r);
+      if (onScreen(r) && square && r.width >= 20 && r.width <= 96) found.push({ el, r });
     };
     document.querySelectorAll("img").forEach((img) => consider(img, img.currentSrc || img.src));
     document.querySelectorAll("image").forEach((img) =>
@@ -191,14 +191,15 @@
   const authorByAvatar = () => {
     const leaves = textLeaves().filter((l) => looksLikeName(l.t));
     let best = null;
-    for (const a of findAvatars()) {
+    for (const { el: avatarEl, r: a } of findAvatars()) {
       const aMid = a.top + a.height / 2;
       for (const l of leaves) {
         const gap = l.r.left - a.right;
         const lMid = l.r.top + l.r.height / 2;
         if (gap < -4 || gap > 48 || Math.abs(lMid - aMid) > Math.max(a.height / 2, 16)) continue;
         const score = a.top * 10 + gap - (isBold(l.el) ? 20 : 0);
-        if (!best || score < best.score) best = { score, name: l.t, left: a.left, right: a.right, rect: l.r };
+        if (!best || score < best.score)
+          best = { score, name: l.t, nameEl: l.el, avatarEl, left: a.left, right: a.right, rect: l.r };
       }
     }
     return best;
@@ -219,7 +220,7 @@
         const gap = b.r.left - l.r.right;
         if (gap < -4 || gap > 120 || Math.abs(l.r.top + l.r.height / 2 - bMid) > 24) continue;
         const score = b.r.top * 10 + gap;
-        if (!best || score < best.score) best = { score, name: l.t, left: l.r.left, right: l.r.left, rect: l.r };
+        if (!best || score < best.score) best = { score, name: l.t, nameEl: l.el, left: l.r.left, right: l.r.left, rect: l.r };
       }
     }
     return best;
@@ -243,25 +244,100 @@
     return m ? m[1].trim() : "";
   };
 
+  // Text with its line breaks kept (one line per paragraph), spaces squeezed.
+  const linesOf = (el) =>
+    ((el && (el.innerText || el.textContent)) || "")
+      .split("\n")
+      .map((l) => l.replace(/\s+/g, " ").trim())
+      .filter(Boolean)
+      .join("\n");
+
   // The caption: the longest text block just under the creator's name and
-  // lined up with it. Hashtags and "less"/"See more" are removed by Sabi.
+  // lined up with it. Sabi removes the "more"/"less" link and splits off
+  // the hashtags.
   const captionNear = (found) => {
-    let best = "";
-    let bestArea = Infinity;
+    let longest = { text: "", el: null, area: Infinity };
+    // The caption ends with the "more"/"less" link: the longest block that
+    // ends with it is the whole caption, without labels around it.
+    let withToggle = null;
     for (const el of document.body.querySelectorAll("div, span, p")) {
       const r = el.getBoundingClientRect();
-      if (!onScreen(r) || r.height > innerHeight * 0.5) continue;
+      if (!onScreen(r) || r.height > innerHeight * 0.6) continue;
       if (r.top < found.rect.top + found.rect.height / 2 || r.top > found.rect.bottom + 160) continue;
       if (Math.abs(r.left - found.left) > 80 || r.left > found.right + 80) continue;
-      const t = textOf(el);
-      if (t.length < 8 || t.includes(found.name)) continue;
+      const t = linesOf(el);
+      if (t.length < 2 || t.includes(found.name)) continue;
       const area = r.width * r.height;
-      if (t.length > best.length || (t.length === best.length && area < bestArea)) {
-        best = t;
-        bestArea = area;
+      if (t.length > longest.text.length || (t.length === longest.text.length && area < longest.area)) {
+        longest = { text: t, el, area };
+      }
+      const toggle = lastToggle(el, TOGGLES);
+      const word = toggle ? linesOf(toggle) : "";
+      const endsWithToggle = toggle && t.toLowerCase().endsWith(word.toLowerCase());
+      const rest = endsWithToggle ? t.slice(0, t.length - word.length).trim() : "";
+      if (rest.length >= 2) {
+        const longer = !withToggle || t.length > withToggle.text.length;
+        const tighter = withToggle && t.length === withToggle.text.length && area < withToggle.area;
+        if (longer || tighter) withToggle = { text: t, el, area };
       }
     }
-    return best;
+    const pick = withToggle || longest;
+    return { text: pick.text, el: pick.el };
+  };
+
+  // Facebook's "… more" / "less" links at the end of a caption.
+  const MORE = ["more", "see more", "ver más", "mehr anzeigen", "voir plus", "ver mais"];
+  const LESS = ["less", "see less", "ver menos", "weniger anzeigen", "voir moins"];
+  const TOGGLES = MORE.concat(LESS);
+  const lastToggle = (el, words) => {
+    if (!el) return null;
+    let last = null;
+    for (const t of el.querySelectorAll("*")) {
+      const own = ownText(t).replace(/^(\u2026|\.\.\.)\s*/, "").toLowerCase();
+      if (words.includes(own)) last = t;
+    }
+    return last;
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // A collapsed caption ("T... more") hides the rest of the text and the
+  // hashtags. Tap "more", read it, then tap "less" to leave it as it was.
+  const fullCaption = async (found) => {
+    const first = captionNear(found);
+    const more = lastToggle(first.el, MORE);
+    if (!more) return first.text;
+    try {
+      more.click();
+      await sleep(400);
+      const again = authorByAvatar() || authorByFollow() || found;
+      const expanded = captionNear(again);
+      if (expanded.text.length > first.text.length) {
+        const less = lastToggle(expanded.el, LESS);
+        if (less) less.click();
+        return expanded.text;
+      }
+    } catch (_) {}
+    return first.text; // Sabi drops the cut-off word
+  };
+
+  // Facebook shortens long names ("Sugarcoatedk..."). The full one is often
+  // in a label on the name or the profile picture.
+  const fullName = (found) => {
+    const name = found.name;
+    const cut = /(\u2026|\.\.\.)$/;
+    if (!cut.test(name)) return name;
+    const prefix = name.replace(cut, "").trim().toLowerCase();
+    const near = (el) => el && el.closest('a, [role="link"], [role="button"]');
+    for (const el of [found.nameEl, near(found.nameEl), found.avatarEl, near(found.avatarEl)]) {
+      if (!el) continue;
+      for (const attr of ["aria-label", "title", "alt"]) {
+        let v = (el.getAttribute(attr) || "").trim();
+        if (!v.toLowerCase().startsWith(prefix) || v.length <= prefix.length) continue;
+        v = v.split(/[’']s\b| profile|,/)[0].trim(); // "Name's profile picture" → "Name"
+        if (v.length > prefix.length && v.length <= 80) return v;
+      }
+    }
+    return name;
   };
 
   // The smallest block around the media that belongs to one post or viewer.
@@ -280,10 +356,14 @@
     return best;
   };
 
-  const describeMedia = (media) => {
+  // Resolves to { author, title } (title is the raw caption, lines kept).
+  const describeMedia = async (media) => {
     try {
       const found = authorByAvatar() || authorByFollow();
-      if (found) return { author: found.name, title: captionNear(found) || captionByMarkup(postScope(media), found.name) };
+      if (found) {
+        const caption = (await fullCaption(found)) || captionByMarkup(postScope(media), found.name);
+        return { author: fullName(found), title: caption };
+      }
       const scope = postScope(media);
       const author = authorByMarkup(scope);
       return { author, title: captionByMarkup(scope, author) };
@@ -294,9 +374,8 @@
 
   // Download media from URL
   const downloadMedia = (url, about) => {
-    fetch(url)
-      .then(response => response.blob())
-      .then(blob => {
+    Promise.all([fetch(url).then(response => response.blob()), Promise.resolve(about)])
+      .then(([blob, about]) => {
         if (window.DownloadBridge && window.DownloadBridge.downloadBase64File) {
           const reader = new FileReader();
           reader.onloadend = function() {
@@ -320,7 +399,7 @@
   const extractAndDownloadMedia = () => {
     // Find current media element
     const mediaElement = getCurrentMediaElement();
-    // Read the name and text now, before the viewer moves on.
+    // Read the name and text now, before the viewer moves on (a promise).
     const about = describeMedia(mediaElement);
 
     if (mediaElement && mediaElement.src && mediaElement.src !== lastDownloadedUrl) {

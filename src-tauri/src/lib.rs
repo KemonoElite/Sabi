@@ -285,7 +285,12 @@ async fn save_media(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
         let named = naming::describe(&info.unwrap_or_default(), now);
-        let tags = media::Tags { title: named.title.as_deref(), author: named.author.as_deref() };
+        let tags = media::Tags {
+            title: named.title.as_deref(),
+            author: named.author.as_deref(),
+            description: named.description.as_deref(),
+            keywords: &named.tags,
+        };
         let file = media::prepare_download(&data, &mime, tags)?;
         drop(data);
         let name = format!("{}.{}", named.stem, file.extension);
