@@ -157,7 +157,8 @@ pub fn tag_video(path: &Path, tags: Tags) {
                 tag.set_description(d);
             }
             if let Some(h) = tags.hashtags() {
-                tag.set_keywords(tags.keywords.iter().cloned());
+                // One value: most readers only show the first of several.
+                tag.set_keyword(tags.keywords.join(", "));
                 tag.set_comment(h);
             }
             tag.write_to_path(&copy)
@@ -334,7 +335,7 @@ mod tests {
         assert_eq!(tag.artist(), Some("Manhwa Xplorer"));
         assert_eq!(tag.description(), Some("They Thought He Was TRASH!\n#manhwa #anime"));
         assert_eq!(tag.comment(), Some("#manhwa #anime"));
-        assert_eq!(tag.keywords().collect::<Vec<_>>(), ["manhwa", "anime"]);
+        assert_eq!(tag.keywords().collect::<Vec<_>>(), ["manhwa, anime"]);
     }
 
     #[test]

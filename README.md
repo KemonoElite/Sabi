@@ -18,6 +18,8 @@ src-tauri/                 the app (Rust)
   src/naming.rs            download file names (creator - post text)
   src/color.rs             theme-colour parsing for the system bars
   ui/settings.css          settings screen styles
+  icons/sabi.svg           the app icon (the PNGs are made from it)
+  android/res/             Android adaptive icon: wallpaper colours on Android 12+, themed-icon layer, rust colours before 12
   i18n/strings.json        translations (en, ar, bn, de, es, fr, pt, zh-TW)
   js/bridge.js             page-side glue: forwards events to Rust, mounts what Rust renders
   scripts/*.js             page scripts: ad blocking, hiding reels/stories/…, download and copy buttons
@@ -50,6 +52,7 @@ Locally, with the Android SDK/NDK and `@tauri-apps/cli` installed:
 ```sh
 tauri android init
 tauri icon src-tauri/icons/source.png
+cp -r src-tauri/android/res/. src-tauri/gen/android/app/src/main/res/
 tauri android build --apk --target aarch64
 ```
 
