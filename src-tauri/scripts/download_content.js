@@ -127,31 +127,110 @@
   };
 
   // ---- Who posted it and what it says, for the file name ----
-  // Best effort: Facebook's markup changes, so this tries several places and
-  // returns "" for anything it can't find. Sabi then uses the page title,
-  // then the date.
+  // Facebook's markup differs between layouts and keeps changing, so the
+  // creator is found by what's on screen: a name right next to a profile
+  // picture (as in the Reels viewer, stories and post headers). Known markup
+  // is tried after that. Anything not found is sent as "" and Sabi falls back
+  // to the date.
   const textOf = (el) => ((el && (el.innerText || el.textContent)) || "").replace(/\s+/g, " ").trim();
+  const ownText = (el) =>
+    Array.from(el.childNodes)
+      .filter((n) => n.nodeType === 3)
+      .map((n) => n.nodeValue)
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim();
 
   const looksLikeName = (s) =>
-    s.length >= 2 && s.length <= 60 && !/^[\d\s·•:.,]+[smhdwy]?$/i.test(s) && !/https?:|[·•]/.test(s);
+    s.length >= 2 &&
+    s.length <= 60 &&
+    /\p{L}.*\p{L}/u.test(s) && // at least two letters (not an icon or a count)
+    !/^[\d\s·•:.,]+[smhdwy]?$/i.test(s) &&
+    !/https?:|[·•#@]/.test(s);
 
-  // The smallest block around the media that belongs to one post or viewer.
-  const postScope = (media) =>
-    (media &&
-      media.closest(
-        '[role="article"], [data-tracking-duration-id], div[data-pagelet="Story"], div[role="dialog"], div[role="presentation"]'
-      )) ||
-    currentContentContainer ||
-    document.body;
+  const onScreen = (r) =>
+    r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
 
-  const findAuthor = (scope) => {
+  // Profile pictures: small, square, loaded from Facebook's image servers.
+  const isFbImage = (url) => /fbcdn|scontent|fbsbx/.test(url || "");
+  const findAvatars = () => {
+    const found = [];
+    const consider = (el, url) => {
+      if (!isFbImage(url)) return;
+      const r = el.getBoundingClientRect();
+      const square = Math.abs(r.width - r.height) <= r.width * 0.2;
+      if (onScreen(r) && square && r.width >= 20 && r.width <= 96) found.push(r);
+    };
+    document.querySelectorAll("img").forEach((img) => consider(img, img.currentSrc || img.src));
+    document.querySelectorAll("image").forEach((img) =>
+      consider(img, img.getAttribute("href") || img.getAttribute("xlink:href"))
+    );
+    document.querySelectorAll('[style*="background-image"]').forEach((el) => consider(el, el.style.backgroundImage));
+    return found;
+  };
+
+  // Elements with their own short text, e.g. the span holding a name.
+  const textLeaves = () => {
+    const out = [];
+    for (const el of document.body.querySelectorAll("span, a, strong, h1, h2, h3, h4, div")) {
+      const t = ownText(el);
+      if (!t || t.length > 60) continue;
+      const r = el.getBoundingClientRect();
+      if (onScreen(r)) out.push({ el, t, r });
+    }
+    return out;
+  };
+
+  const isBold = (el) => {
+    const w = getComputedStyle(el).fontWeight;
+    return w === "bold" || parseInt(w, 10) >= 600;
+  };
+
+  // The name to the right of a profile picture, on the same line. With
+  // several (a post and its comments), the one highest up wins.
+  const authorByAvatar = () => {
+    const leaves = textLeaves().filter((l) => looksLikeName(l.t));
+    let best = null;
+    for (const a of findAvatars()) {
+      const aMid = a.top + a.height / 2;
+      for (const l of leaves) {
+        const gap = l.r.left - a.right;
+        const lMid = l.r.top + l.r.height / 2;
+        if (gap < -4 || gap > 48 || Math.abs(lMid - aMid) > Math.max(a.height / 2, 16)) continue;
+        const score = a.top * 10 + gap - (isBold(l.el) ? 20 : 0);
+        if (!best || score < best.score) best = { score, name: l.t, left: a.left, right: a.right, rect: l.r };
+      }
+    }
+    return best;
+  };
+
+  // Backup for when the profile picture isn't an image Sabi can see: the
+  // name just left of a "Follow" button on the same line.
+  const FOLLOW = ["follow", "seguir", "folgen", "abonnieren", "suivre", "s’abonner", "s'abonner",
+    "متابعة", "ফলো করুন", "追蹤", "關注", "フォロー"];
+  const authorByFollow = () => {
+    const leaves = textLeaves();
+    const buttons = leaves.filter((l) => FOLLOW.includes(l.t.toLowerCase()));
+    let best = null;
+    for (const b of buttons) {
+      const bMid = b.r.top + b.r.height / 2;
+      for (const l of leaves) {
+        if (l === b || !looksLikeName(l.t) || FOLLOW.includes(l.t.toLowerCase())) continue;
+        const gap = b.r.left - l.r.right;
+        if (gap < -4 || gap > 120 || Math.abs(l.r.top + l.r.height / 2 - bMid) > 24) continue;
+        const score = b.r.top * 10 + gap;
+        if (!best || score < best.score) best = { score, name: l.t, left: l.r.left, right: l.r.left, rect: l.r };
+      }
+    }
+    return best;
+  };
+
+  const authorByMarkup = (scope) => {
     const selectors = [
       '[data-ad-rendering-role="profile_name"]',
-      'h2 a', 'h3 a', 'h4 a',
-      'h2 strong', 'h3 strong', 'h4 strong',
+      "h2 a", "h3 a", "h4 a",
+      "h2 strong", "h3 strong", "h4 strong",
       'a[role="link"] strong',
-      // Stories and reels: the name next to the avatar at the top.
-      'a[role="link"][href*="facebook.com/"] span[dir="auto"]',
     ];
     for (const sel of selectors) {
       for (const el of scope.querySelectorAll(sel)) {
@@ -159,29 +238,55 @@
         if (looksLikeName(t)) return t;
       }
     }
-    // Story viewers often label the header "Story by Name" or similar.
     const labelled = scope.querySelector('[aria-label*=" by "]');
     const m = labelled && labelled.getAttribute("aria-label").match(/ by (.{2,60})$/);
     return m ? m[1].trim() : "";
   };
 
-  const findTitle = (scope, author) => {
+  // The caption: the longest text block just under the creator's name and
+  // lined up with it. Hashtags and "less"/"See more" are removed by Sabi.
+  const captionNear = (found) => {
+    let best = "";
+    let bestArea = Infinity;
+    for (const el of document.body.querySelectorAll("div, span, p")) {
+      const r = el.getBoundingClientRect();
+      if (!onScreen(r) || r.height > innerHeight * 0.5) continue;
+      if (r.top < found.rect.top + found.rect.height / 2 || r.top > found.rect.bottom + 160) continue;
+      if (Math.abs(r.left - found.left) > 80 || r.left > found.right + 80) continue;
+      const t = textOf(el);
+      if (t.length < 8 || t.includes(found.name)) continue;
+      const area = r.width * r.height;
+      if (t.length > best.length || (t.length === best.length && area < bestArea)) {
+        best = t;
+        bestArea = area;
+      }
+    }
+    return best;
+  };
+
+  // The smallest block around the media that belongs to one post or viewer.
+  const postScope = (media) =>
+    (media && media.closest('[role="article"], [data-tracking-duration-id], div[data-pagelet="Story"], div[role="dialog"]')) ||
+    document.body;
+
+  const captionByMarkup = (scope, author) => {
     const message = scope.querySelector('[data-ad-preview="message"], [data-ad-comet-preview="message"]');
     if (textOf(message)) return textOf(message);
-    // Otherwise the longest block of text in the post that isn't the name.
     let best = "";
-    for (const el of scope.querySelectorAll('div[dir="auto"], span[dir="auto"], .native-text')) {
+    for (const el of scope.querySelectorAll('div[dir="auto"], span[dir="auto"]')) {
       const t = textOf(el);
-      if (t.length > best.length && t.length >= 8 && t !== author && !t.startsWith(author + " ")) best = t;
+      if (t.length > best.length && t.length >= 8 && (!author || !t.includes(author))) best = t;
     }
     return best;
   };
 
   const describeMedia = (media) => {
     try {
+      const found = authorByAvatar() || authorByFollow();
+      if (found) return { author: found.name, title: captionNear(found) || captionByMarkup(postScope(media), found.name) };
       const scope = postScope(media);
-      const author = findAuthor(scope);
-      return { author, title: findTitle(scope, author) };
+      const author = authorByMarkup(scope);
+      return { author, title: captionByMarkup(scope, author) };
     } catch (_) {
       return { author: "", title: "" };
     }

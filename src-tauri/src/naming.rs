@@ -18,16 +18,50 @@ pub struct MediaInfo {
     pub tz_offset_min: i32,
 }
 
-const MAX_AUTHOR: usize = 40;
-const MAX_TITLE: usize = 60;
+const MAX_AUTHOR: usize = 50;
+const MAX_TITLE: usize = 100;
 /// Android allows 255 bytes per file name; leave room for " (12).webm".
-const MAX_STEM_BYTES: usize = 180;
+const MAX_STEM_BYTES: usize = 200;
+
+/// "See more"/"less" links that end a caption. Compared in lower case.
+const TOGGLES: &[&str] = &[
+    "see less", "see more", "...more", "…more", "... more", "… more", "less",
+    "ver menos", "ver más", "weniger anzeigen", "mehr anzeigen", "voir moins", "voir plus",
+];
 
 /// Page titles that say nothing about the post.
 const GENERIC: &[&str] = &[
     "facebook", "watch", "reels", "reel", "stories", "story", "photo", "photos", "video", "videos",
     "messenger", "log in or sign up to view", "log into facebook", "notifications", "marketplace",
 ];
+
+fn is_invisible(c: char) -> bool {
+    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+
+/// Whitespace squeezed, invisible marks removed. Punctuation is kept: this is
+/// what goes into the file's metadata.
+fn tidy(s: &str) -> String {
+    let no_marks: String = s.chars().map(|c| if is_invisible(c) || c.is_control() { ' ' } else { c }).collect();
+    no_marks.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A caption without hashtags or the "See more"/"less" link at the end.
+fn tidy_caption(s: &str) -> String {
+    let words: Vec<&str> = s.split_whitespace().filter(|w| !(w.starts_with('#') && w.len() > 1)).collect();
+    let mut t = tidy(&words.join(" "));
+    loop {
+        let lower = t.to_lowercase();
+        let Some(toggle) = TOGGLES.iter().find(|tg| {
+            lower.ends_with(*tg) && (lower.len() == tg.len() || lower[..lower.len() - tg.len()].ends_with(' '))
+        }) else {
+            break;
+        };
+        t.truncate(t.len() - toggle.len());
+        t = t.trim_end().trim_end_matches(['…', '.']).trim_end().to_owned();
+    }
+    t
+}
 
 /// Removes characters that aren't allowed or are awkward in file names and
 /// squeezes whitespace.
@@ -36,9 +70,8 @@ fn clean(s: &str) -> String {
         .chars()
         .map(|c| match c {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => ' ',
-            c if c.is_control() => ' ',
             // Zero-width and direction marks Facebook sprinkles into names.
-            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}' => ' ',
+            c if c.is_control() || is_invisible(c) => ' ',
             c => c,
         })
         .collect();
@@ -106,15 +139,29 @@ pub fn timestamp(utc_secs: i64, tz_offset_min: i32) -> String {
     )
 }
 
-/// The file name without extension.
-pub fn file_stem(info: &MediaInfo, utc_secs: i64) -> String {
-    let author = useful(shorten(&clean(&info.author), MAX_AUTHOR));
-    let title = useful(clean(&info.title))
+/// The file name and the metadata for a download.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Named {
+    /// File name without extension.
+    pub stem: String,
+    /// Creator, for the file's artist/author metadata.
+    pub author: Option<String>,
+    /// Full post text (not shortened), for the file's title metadata.
+    pub title: Option<String>,
+}
+
+/// Names a download `Creator - Post text`, or `Creator - date` when there's
+/// no text. The creator always comes first when known.
+pub fn describe(info: &MediaInfo, utc_secs: i64) -> Named {
+    let author = useful(tidy(&info.author));
+    let title = useful(tidy_caption(&info.title))
         .or_else(|| useful(clean_page_title(&info.page_title)))
-        .filter(|t| Some(t) != author.as_ref())
-        .map(|t| shorten(&t, MAX_TITLE));
+        .filter(|t| Some(t) != author.as_ref());
+
+    let file_author = author.as_deref().map(clean).and_then(useful).map(|a| shorten(&a, MAX_AUTHOR));
+    let file_title = title.as_deref().map(clean).and_then(useful).map(|t| shorten(&t, MAX_TITLE));
     let when = || timestamp(utc_secs, info.tz_offset_min);
-    let stem = match (author, title) {
+    let stem = match (file_author, file_title) {
         (Some(a), Some(t)) => format!("{a} - {t}"),
         (Some(a), None) => format!("{a} - {}", when()),
         (None, Some(t)) => t,
@@ -125,7 +172,12 @@ pub fn file_stem(info: &MediaInfo, utc_secs: i64) -> String {
     while !stem.is_char_boundary(end) {
         end -= 1;
     }
-    stem[..end].trim_end().to_owned()
+    Named { stem: stem[..end].trim_end().to_owned(), author, title }
+}
+
+#[cfg(test)]
+fn file_stem(info: &MediaInfo, utc_secs: i64) -> String {
+    describe(info, utc_secs).stem
 }
 
 #[cfg(test)]
@@ -145,15 +197,55 @@ mod tests {
 
     #[test]
     fn long_text_is_cut_at_a_word() {
-        let long = "We drove all night to get here and honestly it was worth every single mile of the trip";
+        let long = "We drove all night to get here and honestly it was worth every single mile of the trip, \
+                    even the part where the car broke down twice";
         let stem = file_stem(&info("Jane", long, ""), NOW);
-        assert_eq!(stem, "Jane - We drove all night to get here and honestly it was worth");
+        assert_eq!(stem, "Jane - We drove all night to get here and honestly it was worth every single mile of the trip, even the");
     }
 
     #[test]
     fn unsafe_characters_and_newlines_are_removed() {
         let stem = file_stem(&info("A/B\u{200e}", "Line one\nLine: two? \"yes\" <3 | ok...", ""), NOW);
         assert_eq!(stem, "A B - Line one Line two yes 3 ok");
+    }
+
+    #[test]
+    fn reel_from_the_screenshot() {
+        let caption = "They Thought He Was TRASH, Until He Showed His TRUE Power! - Manhwa Recap \
+                       #manhwa #Hero #manhwarecap #anime less";
+        let named = describe(&info("Manhwa Xplorer", caption, "Reels | Facebook"), NOW);
+        assert_eq!(
+            named.stem,
+            "Manhwa Xplorer - They Thought He Was TRASH, Until He Showed His TRUE Power! - Manhwa Recap"
+        );
+        assert_eq!(named.author.as_deref(), Some("Manhwa Xplorer"));
+        assert_eq!(
+            named.title.as_deref(),
+            Some("They Thought He Was TRASH, Until He Showed His TRUE Power! - Manhwa Recap")
+        );
+    }
+
+    #[test]
+    fn caption_toggles_and_hashtags() {
+        assert_eq!(tidy_caption("Great day… See more"), "Great day");
+        assert_eq!(tidy_caption("Great day ...more"), "Great day");
+        assert_eq!(tidy_caption("Nevertheless"), "Nevertheless");
+        assert_eq!(tidy_caption("#only #tags"), "");
+        assert_eq!(tidy_caption("C# is fun #code"), "C# is fun");
+    }
+
+    #[test]
+    fn metadata_keeps_punctuation_file_name_does_not() {
+        let named = describe(&info("Jane", "Why? Because: \"yes\"", ""), NOW);
+        assert_eq!(named.stem, "Jane - Why Because yes");
+        assert_eq!(named.title.as_deref(), Some("Why? Because: \"yes\""));
+    }
+
+    #[test]
+    fn creator_without_text_gets_the_date() {
+        let named = describe(&info("Manhwa Xplorer", "#manhwa less", "Reels | Facebook"), NOW);
+        assert_eq!(named.stem, "Manhwa Xplorer - 2026-11-29 18.53.20");
+        assert_eq!(named.title, None);
     }
 
     #[test]

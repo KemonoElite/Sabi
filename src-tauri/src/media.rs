@@ -4,7 +4,6 @@
 //! writing to Downloads and the clipboard is in the platform plugin.
 
 use base64::Engine;
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -46,19 +45,114 @@ pub fn decode_data_url(data_url: &str) -> Result<Vec<u8>, MediaError> {
         .map_err(|_| MediaError::InvalidData)
 }
 
-fn to_png(bytes: &[u8]) -> Option<Vec<u8>> {
-    let img = image::load_from_memory(bytes).ok()?;
-    let mut out = Cursor::new(Vec::new());
-    img.write_to(&mut out, image::ImageFormat::Png).ok()?;
-    Some(out.into_inner())
+/// Title and creator written into the file.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Tags<'a> {
+    pub title: Option<&'a str>,
+    pub author: Option<&'a str>,
 }
 
-/// For downloads: images become PNG (as in the original, for compatibility);
-/// videos and anything else are kept as they are.
-pub fn prepare_download(data_url: &str, mime: &str) -> Result<Prepared, MediaError> {
+fn to_png(bytes: &[u8], tags: Tags) -> Option<Vec<u8>> {
+    let img = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, img.width(), img.height());
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    // Standard PNG keywords; iTXt so any language works.
+    for (key, value) in [("Title", tags.title), ("Author", tags.author)] {
+        if let Some(v) = value {
+            enc.add_itxt_chunk(key.into(), v.into()).ok()?;
+        }
+    }
+    let mut writer = enc.write_header().ok()?;
+    writer.write_image_data(img.as_raw()).ok()?;
+    writer.finish().ok()?;
+    Some(out)
+}
+
+/// True if the MP4 is fragmented (has top-level `moof` boxes). Those store
+/// absolute offsets that tagging would shift, so they're left untagged.
+fn is_fragmented(path: &Path) -> std::io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path)?;
+    let len = f.metadata()?.len();
+    let mut pos = 0u64;
+    while pos + 8 <= len {
+        f.seek(SeekFrom::Start(pos))?;
+        let mut head = [0u8; 8];
+        f.read_exact(&mut head)?;
+        let size32 = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as u64;
+        let kind = &head[4..8];
+        if kind == b"moof" || kind == b"mfra" {
+            return Ok(true);
+        }
+        let size = match size32 {
+            0 => break, // box runs to the end of the file
+            1 => {
+                let mut large = [0u8; 8];
+                f.read_exact(&mut large)?;
+                u64::from_be_bytes(large)
+            }
+            n => n,
+        };
+        if size < 8 {
+            break; // malformed; stop looking
+        }
+        pos += size;
+    }
+    Ok(false)
+}
+
+/// Writes title and artist into an MP4/MOV file. Best effort: fragmented or
+/// unusual files are left untagged. A copy is tagged and swapped in only on
+/// success, so a failure can't damage the download.
+pub fn tag_video(path: &Path, tags: Tags) {
+    if tags.title.is_none() && tags.author.is_none() {
+        return;
+    }
+    match is_fragmented(path) {
+        Ok(false) => {}
+        Ok(true) => {
+            log::info!("not tagging fragmented MP4 {}", path.display());
+            return;
+        }
+        Err(e) => {
+            log::warn!("could not read {}: {e}", path.display());
+            return;
+        }
+    }
+    let copy = path.with_extension("tagging");
+    let result = std::fs::copy(path, &copy)
+        .map_err(mp4ameta::Error::from)
+        .and_then(|_| mp4ameta::Tag::read_from_path(&copy))
+        .and_then(|mut tag| {
+            if let Some(t) = tags.title {
+                tag.set_title(t);
+            }
+            if let Some(a) = tags.author {
+                tag.set_artist(a);
+            }
+            tag.write_to_path(&copy)
+        })
+        .and_then(|_| std::fs::rename(&copy, path).map_err(mp4ameta::Error::from));
+    if let Err(e) = result {
+        log::warn!("could not tag {}: {e}", path.display());
+        let _ = std::fs::remove_file(&copy);
+    }
+}
+
+/// True for files [`tag_video`] can tag.
+pub fn is_mp4(extension: &str) -> bool {
+    matches!(extension, "mp4" | "m4v" | "mov" | "m4a")
+}
+
+/// For downloads: images become PNG (as in the original, for compatibility)
+/// with the title and creator inside; videos and anything else are kept as
+/// they are (tag them with [`tag_video`] once written).
+pub fn prepare_download(data_url: &str, mime: &str, tags: Tags) -> Result<Prepared, MediaError> {
     let bytes = decode_data_url(data_url)?;
     if mime.starts_with("image/") {
-        if let Some(png) = to_png(&bytes) {
+        if let Some(png) = to_png(&bytes, tags) {
             return Ok(Prepared { bytes: png, mime: "image/png".into(), extension: "png" });
         }
     }
@@ -73,7 +167,7 @@ pub fn prepare_download(data_url: &str, mime: &str) -> Result<Prepared, MediaErr
 /// For the clipboard: must be a real image, always stored as PNG.
 pub fn prepare_clipboard(data_url: &str) -> Result<Prepared, MediaError> {
     let bytes = decode_data_url(data_url)?;
-    let png = to_png(&bytes).ok_or(MediaError::InvalidImage)?;
+    let png = to_png(&bytes, Tags::default()).ok_or(MediaError::InvalidImage)?;
     Ok(Prepared { bytes: png, mime: "image/png".into(), extension: "png" })
 }
 
@@ -131,6 +225,7 @@ pub fn remove_older_than(dir: &Path, max_age: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
 
     fn data_url(mime: &str, bytes: &[u8]) -> String {
         format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
@@ -150,18 +245,63 @@ mod tests {
 
     #[test]
     fn images_become_png() {
-        let p = prepare_download(&data_url("image/webp", &tiny_png()), "image/webp").unwrap();
+        let p = prepare_download(&data_url("image/webp", &tiny_png()), "image/webp", Tags::default()).unwrap();
         assert_eq!((p.mime.as_str(), p.extension), ("image/png", "png"));
     }
 
     #[test]
     fn videos_are_kept() {
-        let p = prepare_download(&data_url("video/mp4", b"vid"), "video/mp4").unwrap();
+        let p = prepare_download(&data_url("video/mp4", b"vid"), "video/mp4", Tags::default()).unwrap();
         assert_eq!((p.bytes.as_slice(), p.extension), (&b"vid"[..], "mp4"));
-        let p = prepare_download(&data_url("video/x-odd", b"v"), "video/x-odd").unwrap();
+        let p = prepare_download(&data_url("video/x-odd", b"v"), "video/x-odd", Tags::default()).unwrap();
         assert_eq!(p.extension, "mp4");
-        let p = prepare_download(&data_url("image/jpeg", b"broken"), "image/jpeg").unwrap();
+        let p = prepare_download(&data_url("image/jpeg", b"broken"), "image/jpeg", Tags::default()).unwrap();
         assert_eq!(p.extension, "jpg");
+    }
+
+    #[test]
+    fn png_carries_title_and_author() {
+        let tags = Tags { title: Some("Sunset – 夕日"), author: Some("Jane Doe") };
+        let p = prepare_download(&data_url("image/png", &tiny_png()), "image/png", tags).unwrap();
+        let reader = png::Decoder::new(Cursor::new(p.bytes)).read_info().unwrap();
+        let text: Vec<(String, String)> = reader
+            .info()
+            .utf8_text
+            .iter()
+            .map(|c| (c.keyword.clone(), c.get_text().unwrap()))
+            .collect();
+        assert!(text.contains(&("Title".into(), "Sunset – 夕日".into())));
+        assert!(text.contains(&("Author".into(), "Jane Doe".into())));
+    }
+
+    /// Tags a copy of a fixture; returns the tag read back and whether the
+    /// bytes changed.
+    fn tag_fixture(name: &str) -> (mp4ameta::Tag, bool) {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name);
+        let dst = std::env::temp_dir().join(format!("sabi-{}-{name}", std::process::id()));
+        std::fs::copy(&src, &dst).unwrap();
+        tag_video(&dst, Tags { title: Some("They Thought He Was TRASH!"), author: Some("Manhwa Xplorer") });
+        let tag = mp4ameta::Tag::read_from_path(&dst).unwrap();
+        let changed = std::fs::read(&src).unwrap() != std::fs::read(&dst).unwrap();
+        assert!(!dst.with_extension("tagging").exists(), "temporary copy left behind");
+        let _ = std::fs::remove_file(dst);
+        (tag, changed)
+    }
+
+    #[test]
+    fn mp4_gets_title_and_artist() {
+        let (tag, changed) = tag_fixture("tiny.mp4");
+        assert!(changed);
+        assert_eq!(tag.title(), Some("They Thought He Was TRASH!"));
+        assert_eq!(tag.artist(), Some("Manhwa Xplorer"));
+    }
+
+    #[test]
+    fn fragmented_mp4_is_left_alone() {
+        // Tagging these breaks playback, so they must come out byte-for-byte.
+        let (tag, changed) = tag_fixture("fragmented.mp4");
+        assert!(!changed);
+        assert_eq!(tag.title(), None);
     }
 
     #[test]

@@ -281,14 +281,19 @@ async fn save_media(
     state: State<'_, AppState>,
 ) -> Result<(), ()> {
     let result: Result<(), MediaError> = async {
-        let file = media::prepare_download(&data, &mime)?;
-        drop(data);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
-        let name = format!("{}.{}", naming::file_stem(&info.unwrap_or_default(), now), file.extension);
+        let named = naming::describe(&info.unwrap_or_default(), now);
+        let tags = media::Tags { title: named.title.as_deref(), author: named.author.as_deref() };
+        let file = media::prepare_download(&data, &mime, tags)?;
+        drop(data);
+        let name = format!("{}.{}", named.stem, file.extension);
         let dir = state.cache_dir.join("downloads");
         let (path, _) = media::write_temp(&dir, "", &file)?;
+        if media::is_mp4(file.extension) {
+            media::tag_video(&path, tags);
+        }
         let saved = app.sabi().save_to_downloads(&path, &file.mime, &name).await;
         let _ = std::fs::remove_file(&path);
         saved.map_err(MediaError::Io)
